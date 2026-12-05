@@ -22,6 +22,9 @@ final class Policy {
         Bundle b=(Bundle)get.invoke(service,PKG,0);
         return b==null ? new Bundle() : b;
     }
+    void verifyAccess() throws Exception {
+        read();
+    }
     private boolean ownValue(Bundle p){
         return Arrays.equals(new String[]{SITE},p.getStringArray(KEY));
     }

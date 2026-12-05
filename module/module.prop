@@ -1,7 +1,7 @@
 id=igquota
 name=Instagram Limit
-version=0.2.2-preview
-versionCode=4
+version=0.3.0-experimental
+versionCode=5
 author=Personal project
 description=Shared daily limit for Instagram in Chrome and the Instagram app. Open WebUI for settings.
 

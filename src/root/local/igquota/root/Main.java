@@ -222,6 +222,11 @@ public final class Main {
 
     public static void main(String[] args) throws Exception {
         if (args.length != 1) throw new IllegalArgumentException();
+        if ("check".equals(args[0])) {
+            new Policy().verifyAccess();
+            new AppBlock().verifyAccess();
+            return;
+        }
         boolean clean = "cleanup".equals(args[0]);
         if (!clean && !"run".equals(args[0])) throw new IllegalArgumentException();
         if (!DIR.exists() && clean) return;

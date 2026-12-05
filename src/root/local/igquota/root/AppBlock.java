@@ -32,6 +32,13 @@ final class AppBlock {
         return (String) suspendingPackage.invoke(service, PACKAGE, 0);
     }
 
+    void verifyAccess() throws Exception {
+        connect();
+        if (info.invoke(service, Policy.PKG, 0L, 0) == null)
+            throw new IOException("Package manager cannot see Chrome for user 0");
+        suspendingPackage.invoke(service, Policy.PKG, 0);
+    }
+
     String apply(boolean block, String message) throws Exception {
         if (!block && !marker.exists()) return "off";
         if (service == null) connect();

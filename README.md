@@ -7,6 +7,7 @@ A KernelSU Next module that shares one daily Instagram budget between regular Ch
 | Version | Device and Android version | Status |
 | --- | --- | --- |
 | [0.2.2](https://github.com/NAO-WHO/instagram-limit/releases/tag/v0.2.2) | OnePlus 13, OxygenOS `CPH2653_15.0.0.860(EX01)` (Android 15) | Tested on the project device |
+| [0.3.0](https://github.com/NAO-WHO/instagram-limit/releases/tag/v0.3.0) | Android 16 or 17 with KernelSU Next and Chrome. Also accepts the listed OnePlus build. | Experimental on Android 16 and 17 |
 
 Use the primary Android profile with `com.android.chrome`. The app timer covers the standard Instagram package `com.instagram.android`. The module does not use a VPN.
 
