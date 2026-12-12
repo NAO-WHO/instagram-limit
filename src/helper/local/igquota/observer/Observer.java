@@ -18,21 +18,26 @@ import android.provider.Browser;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import local.igquota.core.Appearance;
 import local.igquota.core.Site;
+import local.igquota.core.TelegramScreen;
 
 public final class Observer extends AccessibilityService {
     private static final String CHROME = "com.android.chrome";
     private final Handler main = new Handler(android.os.Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Object signal = new Object();
+    private TelegramObserver telegramObserver;
+    private boolean telegramEnabled = true;
     private volatile boolean running;
     private volatile LocalServerSocket server;
     private volatile LocalSocket connection;
     private int latest = Site.IDLE, revision;
+    private long latestChannel;
     private int window = -1, last = Site.UNKNOWN;
     private long nextShow;
     private BlockScreen screen;
@@ -40,12 +45,15 @@ public final class Observer extends AccessibilityService {
     private int overlayTarget;
 
     private final Runnable inspect = this::inspectWindow;
+    private final Runnable inspectSoon = this::inspectWindow;
     private final Runnable expireScreen = () -> screen.hide();
     private final BroadcastReceiver display = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
                 main.removeCallbacks(inspect);
+                main.removeCallbacks(inspectSoon);
                 forget();
+                telegramObserver.forget();
                 publish(Site.IDLE);
                 screen.hide();
             } else {
@@ -56,7 +64,8 @@ public final class Observer extends AccessibilityService {
 
     @Override protected void onServiceConnected() {
         if (!running) {
-            screen = new BlockScreen(this, this::goHome, this::openChromeTab);
+            telegramObserver = new TelegramObserver(this);
+            screen = new BlockScreen(this, this::goHome, this::openChromeTab, this::backToTelegramChats);
             Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
             ResolveInfo launcher = getPackageManager().resolveActivity(home, 0);
             if (launcher != null) homePackage = launcher.activityInfo.packageName;
@@ -80,6 +89,7 @@ public final class Observer extends AccessibilityService {
 
     @Override public void onInterrupt() {
         forget();
+        if (telegramObserver != null) telegramObserver.forget();
         publish(Site.IDLE);
         if (screen != null) screen.hide();
     }
@@ -101,8 +111,9 @@ public final class Observer extends AccessibilityService {
     }
 
     private void scheduleInspection() {
-        if (!running || main.hasCallbacks(inspect)) return;
-        main.postDelayed(inspect, 55);
+        if (!running || main.hasCallbacks(inspectSoon)) return;
+        main.removeCallbacks(inspect);
+        main.postDelayed(inspectSoon, 55);
     }
 
     private void forget() {
@@ -139,21 +150,41 @@ public final class Observer extends AccessibilityService {
 
     private void inspectWindow() {
         main.removeCallbacks(inspect);
+        main.removeCallbacks(inspectSoon);
         if (!running || !screenAvailable()) {
             forget();
+            telegramObserver.forget();
             publish(Site.IDLE);
             return;
         }
         AccessibilityNodeInfo root = getRootInActiveWindow();
         String pkg = root == null || root.getPackageName() == null ? "" : root.getPackageName().toString();
         if (CHROME.equals(pkg)) {
+            telegramObserver.forget();
             int sample = chromeSite(root);
-            if (sample == Site.IDLE && screen.visible()) screen.hide();
+            if (screen.visible() && (sample == Site.IDLE || Site.telegram(overlayTarget))) screen.hide();
             publish(sample);
             main.postDelayed(inspect, sample == Site.INSTAGRAM ? 850 : 1300);
             return;
         }
-        if (getPackageName().equals(pkg) && screen.visible()) return;
+        if (TelegramScreen.supported(pkg)) {
+            forget();
+            if (!telegramEnabled) {
+                if (screen.visible()) screen.hide();
+                publish(Site.IDLE);
+                return;
+            }
+            int sample = telegramSample(root);
+            if (screen.visible() && (!Site.countsTelegram(sample) || !Site.telegram(overlayTarget))) screen.hide();
+            publish(sample, telegramObserver.channelToken());
+            main.postDelayed(inspect, Site.countsTelegram(sample) ? 850 : 1100);
+            return;
+        }
+        if (getPackageName().equals(pkg) && screen.visible()) {
+            if (Site.telegram(overlayTarget)) main.postDelayed(inspect, 850);
+            return;
+        }
+        telegramObserver.forget();
         if (screen.visible() && !pkg.isEmpty() && !Site.APP_PACKAGE.equals(pkg)
                 && !(overlayTarget == Site.APP && (homePackage.equals(pkg) || "android".equals(pkg)))) {
             screen.hide();
@@ -165,9 +196,14 @@ public final class Observer extends AccessibilityService {
     }
 
     private void publish(int sample) {
+        publish(sample, 0);
+    }
+
+    private void publish(int sample, long channel) {
         synchronized (signal) {
-            if (sample != latest) {
+            if (sample != latest || channel != latestChannel) {
                 latest = sample;
+                latestChannel = channel;
                 revision++;
                 signal.notifyAll();
             }
@@ -176,7 +212,7 @@ public final class Observer extends AccessibilityService {
 
     private void serve() {
         while (running) {
-            try (LocalServerSocket listener = new LocalServerSocket("local.igquota.v2")) {
+            try (LocalServerSocket listener = new LocalServerSocket("local.igquota.v5")) {
                 server = listener;
                 while (running) {
                     try (LocalSocket peer = listener.accept()) {
@@ -200,17 +236,33 @@ public final class Observer extends AccessibilityService {
     private void exchange(LocalSocket peer) throws IOException, InterruptedException {
         peer.setSoTimeout(6500);
         DataInputStream in = new DataInputStream(peer.getInputStream());
+        DataOutputStream out = new DataOutputStream(peer.getOutputStream());
         if (in.read() != 7) return;
+        Boolean lastEnabled = null;
         while (running) {
             int sample, sentRevision;
+            long channel;
             synchronized (signal) {
                 sample = latest;
+                channel = latestChannel;
                 sentRevision = revision;
             }
-            peer.getOutputStream().write(sample);
+            out.writeByte(sample);
+            if (sample == Site.TELEGRAM_CHANNEL) out.writeLong(channel);
+            out.flush();
             int blocked = in.read();
-            if (blocked < 0 || blocked > 2) return;
-            if (blocked != 0 && Site.counts(sample)) {
+            if (blocked < 0 || blocked > 3) return;
+            boolean enabled = in.readBoolean();
+            if (lastEnabled == null || lastEnabled != enabled) {
+                main.post(() -> updateTelegramEnabled(enabled));
+                lastEnabled = enabled;
+            }
+            if (blocked == 3 && Site.countsTelegram(sample)) {
+                String language = in.readUTF();
+                int remaining = in.readInt();
+                int quote = in.readUnsignedByte();
+                main.post(() -> updateTelegramScreen(sample, channel, language, remaining, quote));
+            } else if (blocked != 0 && Site.counts(sample)) {
                 Appearance prefs = new Appearance(in.readUTF(), in.readUTF());
                 main.post(() -> updateScreen(sample, prefs, blocked == 2));
             } else if (blocked == 0) {
@@ -219,7 +271,8 @@ public final class Observer extends AccessibilityService {
                 main.post(this::renewScreen);
             }
             synchronized (signal) {
-                if (running && sentRevision == revision) signal.wait(Site.counts(sample) ? 900 : 4000);
+                if (running && sentRevision == revision)
+                    signal.wait(Site.counts(sample) || Site.countsTelegram(sample) ? 900 : 4000);
             }
         }
     }
@@ -246,6 +299,55 @@ public final class Observer extends AccessibilityService {
         if (!screen.visible()) return;
         main.removeCallbacks(expireScreen);
         main.postDelayed(expireScreen, 9500);
+    }
+
+    private int telegramSample(AccessibilityNodeInfo root) {
+        return telegramObserver.inspect(root, getResources().getDisplayMetrics().density, SystemClock.uptimeMillis());
+    }
+
+    private boolean telegramInForeground(AccessibilityNodeInfo root) {
+        return root != null && root.getPackageName() != null
+            && TelegramScreen.supported(root.getPackageName().toString());
+    }
+
+    private void updateTelegramEnabled(boolean enabled) {
+        if (telegramEnabled == enabled) return;
+        telegramEnabled = enabled;
+        telegramObserver.forget();
+        if (!enabled && Site.telegram(overlayTarget)) screen.hide();
+        scheduleInspection();
+    }
+
+    private void updateTelegramScreen(int sample, long channel, String language, int remaining, int quote) {
+        if (!running || !telegramEnabled || !screenAvailable() || remaining <= 0
+                || SystemClock.uptimeMillis() < nextShow) return;
+        synchronized (signal) {
+            if (latest != sample || latestChannel != channel) return;
+        }
+        if (!screen.visible() || !Site.telegram(overlayTarget)) {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (!telegramInForeground(root) || !Site.countsTelegram(telegramSample(root))) return;
+        }
+        overlayTarget = sample;
+        if (screen.showTelegram(language, remaining, quote)) renewScreen();
+    }
+
+    private void backToTelegramChats() {
+        if (!Site.telegram(overlayTarget)) return;
+        screen.hide();
+        nextShow = SystemClock.uptimeMillis() + 1800;
+        leaveTelegramPage(3);
+    }
+
+    private void leaveTelegramPage(int steps) {
+        if (!running || !screenAvailable()) return;
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (steps > 0 && telegramInForeground(root) && Site.countsTelegram(telegramSample(root))
+                && performGlobalAction(GLOBAL_ACTION_BACK)) {
+            main.postDelayed(() -> leaveTelegramPage(steps - 1), 420);
+        } else {
+            scheduleInspection();
+        }
     }
 
     private void goHome() {

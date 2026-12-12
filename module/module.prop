@@ -1,7 +1,7 @@
 id=igquota
 name=Instagram Limit
-version=0.3.0-experimental
-versionCode=5
+version=0.5.0-telegram-preview
+versionCode=9
 author=Personal project
-description=Shared daily limit for Instagram in Chrome and the Instagram app. Open WebUI for settings.
+description=Daily Instagram limit and experimental session limit for Telegram channel browsing. Open WebUI for settings.
 

@@ -41,9 +41,27 @@
     <button id="save-appearance"></button>
     <p id="appearance-status" role="status"></p>
   </section>
+  <section id="telegram" hidden>
+    <h2 id="telegram-title"></h2>
+    <p class="timer"><b id="telegram-used"></b> <small id="telegram-total"></small></p>
+    <progress id="telegram-bar" max="2" value="0" aria-labelledby="telegram-title"></progress>
+    <p id="telegram-info" role="status"></p>
+    <p id="telegram-note"></p>
+    <div id="telegram-controls" hidden>
+      <label class="telegram-toggle"><input type="checkbox" id="telegram-switch"> <span id="telegram-switch-label"></span></label>
+      <label id="telegram-limit-label" for="telegram-limit"></label>
+      <select id="telegram-limit">
+        <option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option>
+        <option>6</option><option>7</option><option>8</option><option>9</option><option>10</option>
+      </select>
+      <button id="telegram-reset" type="button"></button>
+      <p id="telegram-control-status" role="status"></p>
+    </div>
+  </section>
   <details id="journal">
     <summary id="journal-label"></summary>
     <button id="copy" disabled></button>
+    <button id="export-log" disabled></button>
     <p id="copy-status" role="status"></p>
     <pre id="log"></pre>
   </details>

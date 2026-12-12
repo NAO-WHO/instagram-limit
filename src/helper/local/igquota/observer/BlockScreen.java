@@ -15,7 +15,9 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.util.Locale;
 import local.igquota.core.Appearance;
+import local.igquota.core.TelegramQuote;
 
 final class BlockScreen {
     private static final int BACKGROUND = Color.rgb(12, 20, 14);
@@ -28,18 +30,22 @@ final class BlockScreen {
     private final WindowManager manager;
     private final Runnable goHome;
     private final Runnable openChromeTab;
+    private final Runnable backToTelegramChats;
     private ScrollView overlay;
-    private TextView name, headline, emphasis, actionMessage, reset, chromeError;
-    private Button home, newTab;
+    private TextView name, headline, emphasis, actionMessage, quoteSource, reset, chromeError;
+    private Button home, newTab, telegramChats;
     private String displayedLanguage, displayedName;
     private boolean displayedZeroLimit;
     private boolean displayedInChrome;
+    private boolean displayedTelegram;
+    private int displayedQuote;
     private int messageWidth;
 
-    BlockScreen(Context context, Runnable goHome, Runnable openChromeTab) {
+    BlockScreen(Context context, Runnable goHome, Runnable openChromeTab, Runnable backToTelegramChats) {
         this.context = context;
         this.goHome = goHome;
         this.openChromeTab = openChromeTab;
+        this.backToTelegramChats = backToTelegramChats;
         manager = context.getSystemService(WindowManager.class);
     }
 
@@ -50,11 +56,12 @@ final class BlockScreen {
     boolean show(Appearance prefs, boolean zeroLimit, boolean inChrome) {
         if (overlay == null && !attach()) return false;
         if (prefs.language.equals(displayedLanguage) && prefs.name.equals(displayedName)
-                && zeroLimit == displayedZeroLimit && inChrome == displayedInChrome) return true;
+                && zeroLimit == displayedZeroLimit && inChrome == displayedInChrome && !displayedTelegram) return true;
         displayedLanguage = prefs.language;
         displayedName = prefs.name;
         displayedZeroLimit = zeroLimit;
         displayedInChrome = inChrome;
+        displayedTelegram = false;
         int personalized = prefs.name.isEmpty() ? View.GONE : View.VISIBLE;
         name.setVisibility(personalized);
         name.setText(prefs.displayName());
@@ -63,6 +70,7 @@ final class BlockScreen {
         emphasis.setText(prefs.emphasisLine());
         actionMessage.setVisibility(personalized);
         actionMessage.setText(prefs.actionLine());
+        quoteSource.setVisibility(View.GONE);
         sizeMessage();
         if (zeroLimit) {
             reset.setText(prefs.russian() ? "Установлен лимит 0 минут" : "Daily limit is set to 0 minutes");
@@ -73,8 +81,38 @@ final class BlockScreen {
         applyButtonStyle(home, !inChrome);
         newTab.setText(prefs.russian() ? "Новая вкладка Chrome" : "New Chrome tab");
         newTab.setVisibility(inChrome ? View.VISIBLE : View.GONE);
+        telegramChats.setVisibility(View.GONE);
         chromeError.setVisibility(View.GONE);
         overlay.announceForAccessibility(prefs.dialogMessage());
+        return true;
+    }
+
+    boolean showTelegram(String language, int remaining, int quoteIndex) {
+        if (overlay == null && !attach()) return false;
+        boolean ru = !"en".equals(language);
+        if (!displayedTelegram || !language.equals(displayedLanguage) || displayedQuote != quoteIndex) {
+            displayedTelegram = true;
+            displayedLanguage = language;
+            displayedName = null;
+            displayedQuote = quoteIndex;
+            name.setVisibility(View.GONE);
+            emphasis.setVisibility(View.GONE);
+            actionMessage.setVisibility(View.GONE);
+            TelegramQuote quote = TelegramQuote.at(quoteIndex);
+            headline.setText((ru ? "«" : "“") + quote.text(ru) + (ru ? "»" : "”"));
+            quoteSource.setText(quote.attribution(ru));
+            quoteSource.setVisibility(View.VISIBLE);
+            sizeMessage();
+            newTab.setVisibility(View.GONE);
+            chromeError.setVisibility(View.GONE);
+            telegramChats.setText(ru ? "К чатам" : "Back to chats");
+            telegramChats.setVisibility(View.VISIBLE);
+            home.setText(ru ? "На главный экран" : "Go home");
+            applyButtonStyle(home, false);
+            overlay.announceForAccessibility(headline.getText());
+        }
+        String time = String.format(Locale.ROOT, "%d:%02d", remaining / 60, remaining % 60);
+        reset.setText(ru ? "Каналы откроются через " + time : "Channels are available again in " + time);
         return true;
     }
 
@@ -108,6 +146,9 @@ final class BlockScreen {
         content.addView(emphasis, row(0));
         actionMessage = text(34, CREAM, true);
         content.addView(actionMessage, row(12));
+        quoteSource = text(16, MUTED, false);
+        quoteSource.setVisibility(View.GONE);
+        content.addView(quoteSource, row(12));
         content.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             int width = right - left - v.getPaddingLeft() - v.getPaddingRight();
             if (width > 0 && width != messageWidth) {
@@ -121,6 +162,10 @@ final class BlockScreen {
         newTab = action(openChromeTab);
         applyButtonStyle(newTab, true);
         content.addView(newTab, row(16));
+        telegramChats = action(backToTelegramChats);
+        telegramChats.setVisibility(View.GONE);
+        applyButtonStyle(telegramChats, true);
+        content.addView(telegramChats, row(16));
         chromeError = text(16, CREAM, false);
         content.addView(chromeError, row(8));
         home = action(goHome);
@@ -158,6 +203,7 @@ final class BlockScreen {
         messageWidth = 0;
         displayedLanguage = null;
         displayedName = null;
+        displayedTelegram = false;
     }
 
     private TextView text(int size, int color, boolean bold) {

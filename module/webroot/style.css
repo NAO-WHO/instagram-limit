@@ -9,6 +9,7 @@
 * { box-sizing: border-box; }
 main { max-width: 34rem; margin: auto; padding: 1.5rem 1rem; }
 h1 { margin: 0 0 1.15rem; font-size: 1.65rem; }
+h2 { margin: 0; font-size: 1.15rem; }
 section, details {
   padding: 1rem;
   border: 1px solid #3a473b;
@@ -16,7 +17,7 @@ section, details {
   margin: 0.65rem 0;
   background: #1c261e;
 }
-span, small, #info, #pending, #zero, #name-note { color: var(--muted); }
+span, small, #info, #pending, #zero, #name-note, #telegram-note { color: var(--muted); }
 .timer { font-size: 2.6rem; line-height: 1.2; margin: 0.5rem 0; font-variant-numeric: tabular-nums; }
 small { font-size: 1.05rem; }
 progress, input[type="range"] { width: 100%; accent-color: var(--accent); }
@@ -29,8 +30,11 @@ button { background: var(--accent); color: #1d2819; border: 0; font-weight: 650;
 button:disabled { opacity: 0.55; }
 select, input[type="text"] { background: #121813; color: #f3f4eb; border: 1px solid #637360; width: 100%; }
 #name-label { margin-top: 0.95rem; }
+.telegram-toggle { display: flex; align-items: center; gap: .6rem; min-height: 44px; margin: .35rem 0; }
+.telegram-toggle input { width: 1.15rem; height: 1.15rem; accent-color: var(--accent); }
+#telegram-limit { margin-bottom: 0.6rem; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.75rem; user-select: text; }
 summary { cursor: pointer; font-weight: 650; }
-#copy { margin-top: 0.75rem; }
+#copy, #export-log { margin: 0.75rem 0.35rem 0 0; }
 p:empty, p:last-child:empty { display: none; }
 p:last-child { margin-bottom: 0; }

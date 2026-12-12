@@ -13,8 +13,10 @@ import java.nio.file.Files;
 import java.time.*;
 import java.util.Properties;
 import local.igquota.core.Appearance;
+import local.igquota.core.ChannelQuota;
 import local.igquota.core.Quota;
 import local.igquota.core.Site;
+import local.igquota.core.TelegramQuote;
 
 public final class Main {
     private static final String HELPER = "/data/user/0/local.igquota.observer";
@@ -25,12 +27,19 @@ public final class Main {
     private final Properties config;
     private final ZoneId zone;
     private final Quota quota;
+    private final ChannelQuota telegram;
     private int limit, reading = Site.UNKNOWN;
     private long seen = -100000, nextPolicy, lastSave, nextStatus;
     private boolean dirty, lastActive, wasLocked, armed, previousGuard;
     private String previousStatus = "", applied = "unknown", appApplied = "off";
     private final long grace = SystemClock.elapsedRealtime() + 20000;
     private long nextAppPolicy, deferAppUntil, appearanceModified = -1;
+    private long telegramSaved;
+    private boolean telegramDirty, telegramActive;
+    private boolean telegramEnabled = true;
+    private int telegramLimit = ChannelQuota.DEFAULT_LIMIT;
+    private String appliedTelegramReset;
+    private int telegramQuote;
     private Appearance appearance = new Appearance("ru", "");
 
     private Main() throws IOException {
@@ -41,6 +50,15 @@ public final class Main {
         long now = SystemClock.elapsedRealtime();
         quota = new Quota(Long.parseLong(config.getProperty("day", "" + LocalDate.now(zone).toEpochDay())),
             Long.parseLong(config.getProperty("used", "0")), now);
+        Properties telegramState = read("telegram");
+        appliedTelegramReset = telegramState.getProperty("reset", "");
+        telegramQuote = Integer.parseInt(telegramState.getProperty("quote", "-1"));
+        long deadline = ChannelQuota.restoreDeadline(now, System.currentTimeMillis(), boot,
+            telegramState.getProperty("boot"), Long.parseLong(telegramState.getProperty("deadline", "0")),
+            Long.parseLong(telegramState.getProperty("wallDeadline", "0")));
+        telegram = new ChannelQuota(Integer.parseInt(telegramState.getProperty("visits", "0")),
+            Long.parseLong(telegramState.getProperty("lastChannel", "0")), deadline,
+            "1".equals(telegramState.getProperty("locked")), now);
         File pending = file("pending");
         if (pending.isFile()) {
             String[] pair = new String(Files.readAllBytes(pending.toPath())).trim().split(" ");
@@ -65,8 +83,9 @@ public final class Main {
         dirty = false;
     }
 
-    private int tick(int sample) throws IOException {
+    private int tick(int sample, long channel) throws IOException {
         long now = SystemClock.elapsedRealtime();
+        updateTelegram(sample, channel, now);
         ZonedDateTime civil = ZonedDateTime.now(zone);
         long day = civil.toLocalDate().toEpochDay();
         long sinceMidnight = Duration.between(civil.toLocalDate().atStartOfDay(zone), civil).toMillis();
@@ -125,7 +144,11 @@ public final class Main {
         else if (reading == Site.UNKNOWN) watch = "unknown";
         else if (reading == Site.INSTAGRAM) watch = "instagram";
         else if (reading == Site.APP) watch = "app";
-        String sig = watch + ":" + locked + ":" + offlineGuard + ":" + applied + ":" + quota.used / 2000;
+        String telegramWatch = now - seen > 6500 ? "offline" : Site.telegramLabel(reading);
+        int telegramRemaining = telegram.remainingSeconds(now);
+        String sig = watch + ":" + locked + ":" + offlineGuard + ":" + applied + ":" + quota.used / 2000
+            + ":" + telegramEnabled + ":" + telegramWatch + ":" + telegram.visits() + ":" + telegramLimit
+            + ":" + telegramRemaining / 2;
         if (!sig.equals(previousStatus) || now >= nextStatus) {
             previousStatus = sig;
             Properties p = new Properties();
@@ -137,13 +160,86 @@ public final class Main {
             p.setProperty("guard", offlineGuard ? "1" : "0");
             p.setProperty("policy", applied);
             p.setProperty("app", appApplied);
+            p.setProperty("telegramWatch", telegramWatch);
+            p.setProperty("telegramEnabled", telegramEnabled ? "1" : "0");
+            p.setProperty("telegramReset", appliedTelegramReset);
+            p.setProperty("telegramVisits", Integer.toString(telegram.visits()));
+            p.setProperty("telegramLimit", Integer.toString(telegramLimit));
+            p.setProperty("telegramRemaining", Integer.toString(telegramRemaining));
             p.setProperty("stamp", "" + System.currentTimeMillis() / 1000);
             p.setProperty("boot", boot);
             save("status", p);
             nextStatus = now + 60000;
         }
+        if (Site.telegram(sample)) return telegramEnabled && telegram.locked() && Site.countsTelegram(sample) ? 3 : 0;
         if (!locked) return 0;
         return limit == 0 ? 2 : 1;
+    }
+
+    private void updateTelegram(int sample, long channel, long now) throws IOException {
+        boolean enabled = !"0".equals(read("telegram-switch").getProperty("enabled"));
+        String configuredLimit = read("telegram-limit").getProperty("limit", "");
+        int nextLimit = configuredLimit.matches("[1-9]|10")
+            ? Integer.parseInt(configuredLimit) : ChannelQuota.DEFAULT_LIMIT;
+        if (nextLimit != telegramLimit) {
+            telegramLimit = nextLimit;
+            log("telegram limit=" + telegramLimit);
+            nextStatus = 0;
+        }
+        if (enabled != telegramEnabled) {
+            telegramEnabled = enabled;
+            log(enabled ? "telegram limit enabled" : "telegram limit disabled");
+            nextStatus = 0;
+        }
+        String reset = read("telegram-reset").getProperty("id", appliedTelegramReset);
+        if (!reset.equals(appliedTelegramReset)) {
+            appliedTelegramReset = reset;
+            telegram.reset();
+            persistTelegram(now);
+            log("telegram session reset");
+            nextStatus = 0;
+        }
+        if (sample >= 0 && sample != reading && (Site.telegram(sample) || Site.telegram(reading))) {
+            log("telegram=" + Site.telegramLabel(sample));
+        }
+        int before = telegram.visits();
+        long beforeChannel = telegram.lastChannel();
+        long oldDeadline = telegram.deadline();
+        boolean wasLocked = telegram.locked();
+        telegram.observe(now, telegramEnabled ? sample : Site.IDLE, channel, telegramLimit);
+        boolean active = telegramEnabled && telegram.visits() > 0 && !telegram.locked() && Site.countsTelegram(sample);
+        boolean lockChanged = wasLocked != telegram.locked();
+        boolean visitsChanged = before != telegram.visits() || beforeChannel != telegram.lastChannel();
+        if (visitsChanged && telegram.visits() > 0) {
+            log("telegram channel opened " + telegram.visits() + "/" + telegramLimit);
+        }
+        if (lockChanged) {
+            if (telegram.locked()) telegramQuote = TelegramQuote.nextIndex(telegramQuote);
+            log(telegram.locked() ? "telegram cooldown started" : "telegram cooldown ended");
+            nextStatus = 0;
+        }
+        telegramDirty |= lockChanged || visitsChanged || oldDeadline != telegram.deadline();
+        if (telegramDirty && (lockChanged || visitsChanged || active != telegramActive || now - telegramSaved >= 30000)) {
+            persistTelegram(now);
+        }
+        telegramActive = active;
+    }
+
+    private void persistTelegram(long now) throws IOException {
+        long deadline = telegram.deadline();
+        Properties p = new Properties();
+        p.setProperty("boot", boot);
+        p.setProperty("reset", appliedTelegramReset);
+        p.setProperty("quote", Integer.toString(telegramQuote));
+        p.setProperty("deadline", Long.toString(deadline));
+        p.setProperty("wallDeadline", Long.toString(deadline == 0 ? 0
+            : System.currentTimeMillis() + Math.max(0, deadline - now)));
+        p.setProperty("visits", Integer.toString(telegram.visits()));
+        p.setProperty("lastChannel", Long.toString(telegram.lastChannel()));
+        p.setProperty("locked", telegram.locked() ? "1" : "0");
+        save("telegram", p);
+        telegramSaved = now;
+        telegramDirty = false;
     }
 
     private Appearance appearance() {
@@ -186,18 +282,24 @@ public final class Main {
 
     private void exchange() throws IOException {
         try (LocalSocket peer = new LocalSocket()) {
-            peer.connect(new LocalSocketAddress("local.igquota.v2"));
+            peer.connect(new LocalSocketAddress("local.igquota.v5"));
             peer.setSoTimeout(6500);
             if (peer.getPeerCredentials().getUid() != Os.stat(HELPER).st_uid) return;
-            InputStream in = peer.getInputStream();
+            DataInputStream in = new DataInputStream(peer.getInputStream());
             DataOutputStream out = new DataOutputStream(peer.getOutputStream());
             out.writeByte(7);
             while (running()) {
                 int sample = in.read();
-                if (sample < Site.IDLE || sample > Site.APP || !running()) return;
-                int blocked = tick(sample);
+                if (sample < Site.IDLE || sample > Site.MAX_SAMPLE || !running()) return;
+                long channel = sample == Site.TELEGRAM_CHANNEL ? in.readLong() : 0;
+                int blocked = tick(sample, channel);
                 out.writeByte(blocked);
-                if (blocked != 0 && Site.counts(sample)) {
+                out.writeBoolean(telegramEnabled);
+                if (blocked == 3) {
+                    out.writeUTF(appearance().language);
+                    out.writeInt(telegram.remainingSeconds(SystemClock.elapsedRealtime()));
+                    out.writeByte(Math.max(0, telegramQuote));
+                } else if (blocked != 0 && Site.counts(sample)) {
                     Appearance prefs = appearance();
                     out.writeUTF(prefs.language);
                     out.writeUTF(prefs.name);
@@ -243,7 +345,7 @@ public final class Main {
             while (running()) {
                 module.exchange();
                 if (running()) {
-                    module.tick(-1);
+                    module.tick(-1, 0);
                     module.updateAppPolicy();
                     Thread.sleep(1500);
                 }
